@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Test Toolkit
 // @namespace    dried-cypress
-// @version      0.1.0
+// @version      0.1.1
 // @description  Modular security checks for sites you are authorised to test
 // @match        *://*/*
 // @noframes
@@ -17,7 +17,7 @@ const register = (m) => modules.push(m);
 const finding = (severity, title, detail = '') => ({ severity, title, detail: String(detail) });
 const host = location.hostname;
 const getScope = () => GM_getValue('scope', []);
-const get = (url, opts = {}) => fetch(url, { credentials: 'same-origin', cache: 'no-store', ...opts });
+const get = (url, opts = {}) => fetch(new URL(url, location.href).href, { credentials: 'same-origin', cache: 'no-store', ...opts });
 const mask = (v) => `${String(v).slice(0, 6)}… (${String(v).length} chars)`;
 register({ id: 'files', name: 'Exposed files', category: 'Active', active: true, async run() {
   const checks = { '/.git/HEAD': /^ref: /, '/.env': /^[A-Z_]+=/m, '/robots.txt': /user-agent/i,

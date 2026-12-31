@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Test Toolkit
 // @namespace    dried-cypress
-// @version      0.1.0
+// @version      0.1.1
 // @description  Modular security checks for sites you are authorised to test
 // @match        *://*/*
 // @noframes
