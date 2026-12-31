@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Test Toolkit
 // @namespace    dried-cypress
-// @version      0.1.1
+// @version      0.1.2
 // @description  Modular security checks for sites you are authorised to test
 // @match        *://*/*
 // @noframes
@@ -17,20 +17,30 @@ const register = (m) => modules.push(m);
 const finding = (severity, title, detail = '') => ({ severity, title, detail: String(detail) });
 const host = location.hostname;
 const getScope = () => GM_getValue('scope', []);
-const get = (url, opts = {}) => fetch(new URL(url, location.href).href, { credentials: 'same-origin', cache: 'no-store', ...opts });
-const mask = (v) => `${String(v).slice(0, 6)}… (${String(v).length} chars)`;
-register({ id: 'files', name: 'Exposed files', category: 'Active', active: true, async run() {
-  const checks = { '/.git/HEAD': /^ref: /, '/.env': /^[A-Z_]+=/m, '/robots.txt': /user-agent/i,
-    '/.well-known/security.txt': /contact:/i, '/server-status': /Apache Server Status/, '/swagger.json': /"(swagger|openapi)"/ };
-  const out = [];
-  for (const [path, signature] of Object.entries(checks)) {
-    const res = await get(path);
-    if (res.ok && signature.test(await res.text()))
-      out.push(finding(/git|env|status/.test(path) ? 'high' : 'info', `Found ${path}`));
-  }
-  return out;
-} });
 
+// Resolving relative URLs and reading query strings via an <a> element uses the
+// browser's native href parsing, so it keeps working even if a site's own
+// script has replaced window.URL/URLSearchParams with a partial polyfill.
+const anchor = document.createElement('a');
+const absUrl = (href) => { anchor.href = href; return anchor.href; };
+const originOf = (href) => { anchor.href = href; return `${anchor.protocol}//${anchor.host}`; };
+const parseQuery = (href) => {
+  anchor.href = href;
+  return anchor.search.replace(/^\?/, '').split('&').filter(Boolean).map((pair) => {
+    const [k, v = ''] = pair.split('=');
+    const dec = (s) => { try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch { return s; } };
+    return [dec(k), dec(v)];
+  });
+};
+const setQueryParam = (href, name, value) => {
+  const pairs = parseQuery(href).filter(([k]) => k !== name);
+  pairs.push([name, value]);
+  const qs = pairs.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+  return absUrl(href).split('?')[0].split('#')[0] + (qs ? `?${qs}` : '');
+};
+
+const get = (url, opts = {}) => fetch(absUrl(url), { credentials: 'same-origin', cache: 'no-store', ...opts });
+const mask = (v) => `${String(v).slice(0, 6)}… (${String(v).length} chars)`;
 register({ id: 'cors', name: 'CORS origin reflection', category: 'Active', active: true, run() {
   const origin = 'https://cors-test.invalid';
   return new Promise((resolve, reject) => GM_xmlhttpRequest({
@@ -46,12 +56,11 @@ register({ id: 'cors', name: 'CORS origin reflection', category: 'Active', activ
 } });
 
 register({ id: 'reflect', name: 'Reflected input', category: 'Active', active: true, async run() {
-  const params = [...new URL(location.href).searchParams.keys()];
+  const params = parseQuery(location.href).map(([k]) => k);
   if (!params.length) return [finding('info', 'No query parameters on this URL')];
   const out = [];
   for (const name of params) {
-    const url = new URL(location.href);
-    url.searchParams.set(name, 'zq7"\'<zq7>');
+    const url = setQueryParam(location.href, name, 'zq7"\'<zq7>');
     const body = await (await get(url)).text();
     if (body.includes('zq7"\'<zq7>')) out.push(finding('medium', `${name}: reflected unencoded`, 'Check the context manually for XSS.'));
     else if (body.includes('zq7')) out.push(finding('info', `${name}: reflected, encoded or filtered`));
@@ -73,10 +82,10 @@ register({ id: 'forms', name: 'Forms & inputs', category: 'Page', run() {
 
 register({ id: 'thirdparty', name: 'Third parties & SRI', category: 'Page', run() {
   return [...document.querySelectorAll('script[src], link[rel=stylesheet][href], iframe[src]')]
-    .map((n) => [n, new URL(n.src || n.href, location.href)])
-    .filter(([, u]) => u.origin !== location.origin)
-    .map(([n, u]) => finding(n.tagName !== 'IFRAME' && !n.integrity ? 'low' : 'info',
-      `${n.tagName.toLowerCase()}${n.integrity ? ' (SRI)' : ''}`, u.origin + u.pathname));
+    .map((n) => [n, n.src || n.href])
+    .filter(([, href]) => originOf(href) !== location.origin)
+    .map(([n, href]) => finding(n.tagName !== 'IFRAME' && !n.integrity ? 'low' : 'info',
+      `${n.tagName.toLowerCase()}${n.integrity ? ' (SRI)' : ''}`, absUrl(href).split('?')[0]));
 } });
 
 register({ id: 'endpoints', name: 'Observed requests', category: 'Recon', run() {
@@ -86,7 +95,7 @@ register({ id: 'endpoints', name: 'Observed requests', category: 'Recon', run() 
 
 register({ id: 'params', name: 'Interesting parameters', category: 'Recon', run() {
   const urls = [location.href, ...[...document.links].map((a) => a.href)];
-  const names = new Set(urls.flatMap((u) => [...new URL(u).searchParams.keys()]));
+  const names = new Set(urls.flatMap((u) => parseQuery(u).map(([k]) => k)));
   return [...names].map((n) => finding(/url|redirect|next|return|file|path|id$/i.test(n) ? 'low' : 'info',
     `Parameter: ${n}`, /url|redirect|next|return/i.test(n) ? 'Test for open redirect / SSRF' : /file|path/i.test(n) ? 'Test for path traversal' : /id$/i.test(n) ? 'Test for IDOR' : ''));
 } });
@@ -100,6 +109,52 @@ register({ id: 'leaks', name: 'Secrets & source maps', category: 'Recon', active
     'Source map': /\/\/# sourceMappingURL=(?!data:)\S+/, 'Private IP': /\b(10\.\d+|192\.168)\.\d+\.\d+\b/ };
   return sources.flatMap(([u, text]) => Object.entries(patterns).filter(([, re]) => re.test(text))
     .map(([name, re]) => finding(/map|IP|Google/.test(name) ? 'low' : 'high', name, `${u}\n${mask(text.match(re)[0])}`)));
+} });
+const PATHS = {
+  '/.git/HEAD': ['high', /^ref: /],
+  '/.git/config': ['high', /\[core\]/],
+  '/.env': ['high', /^[A-Z_]+=/m],
+  '/.aws/credentials': ['high', /aws_access_key_id/],
+  '/.well-known/security.txt': ['info', /contact:/i],
+  '/robots.txt': ['info', /user-agent/i],
+  '/sitemap.xml': ['info', /<urlset|<sitemapindex/],
+  '/server-status': ['high', /Apache Server Status/],
+  '/phpinfo.php': ['medium', /phpinfo\(\)/i],
+  '/wp-json/': ['info', /"routes"/],
+  '/swagger.json': ['medium', /"(swagger|openapi)"/],
+  '/swagger-ui/': ['medium', /swagger-ui/i],
+  '/openapi.json': ['medium', /"openapi"/],
+  '/graphql': ['medium', /"errors"|"data"/],
+  '/.well-known/openid-configuration': ['info', /"issuer"/],
+  '/actuator/health': ['medium', /"status"/],
+  '/backup.zip': ['medium', null],
+  '/admin/': ['medium', null],
+  '/.DS_Store': ['medium', null],
+};
+
+register({ id: 'discovery', name: 'Endpoint discovery', category: 'Active', active: true, async run() {
+  const out = [];
+  for (const [path, [severity, signature]] of Object.entries(PATHS)) {
+    let res;
+    try { res = await get(path); } catch { continue; }
+    if (!res.ok) continue;
+    if (!signature) { out.push(finding(severity, `Found ${path}`, `HTTP ${res.status}`)); continue; }
+    if (signature.test(await res.text())) out.push(finding(severity, `Found ${path}`, `HTTP ${res.status}`));
+  }
+  return out.length ? out : [finding('info', 'None of the common paths checked were found')];
+} });
+
+register({ id: 'methods', name: 'HTTP methods', category: 'Active', active: true, run() {
+  return new Promise((resolve) => GM_xmlhttpRequest({
+    method: 'OPTIONS', url: location.href,
+    onerror: () => resolve([finding('info', 'OPTIONS request failed or was blocked')]),
+    onload: (r) => {
+      const allow = r.responseHeaders.match(/^allow:\s*(.*)$/im)?.[1];
+      if (!allow) return resolve([finding('info', 'No Allow header returned by OPTIONS')]);
+      const risky = allow.split(',').map((m) => m.trim().toUpperCase()).filter((m) => ['PUT', 'DELETE', 'TRACE', 'CONNECT'].includes(m));
+      resolve([finding(risky.length ? 'medium' : 'info', `Allowed methods: ${allow}`, risky.length ? `Confirm these aren't reachable without auth: ${risky.join(', ')}` : '')]);
+    },
+  }));
 } });
 register({ id: 'headers', name: 'Security headers', category: 'Configuration', async run() {
   const h = (await get(location.href)).headers;
@@ -117,6 +172,41 @@ register({ id: 'headers', name: 'Security headers', category: 'Configuration', a
   for (const weak of ["'unsafe-inline'", "'unsafe-eval'"]) if (csp.includes(weak)) out.push(finding('low', `CSP contains ${weak}`));
   for (const n of ['server', 'x-powered-by', 'x-aspnet-version']) if (h.get(n)) out.push(finding('info', `Discloses ${n}`, h.get(n)));
   return out;
+} });
+const DB_ERRORS = [
+  [/SQL syntax.*MySQL|mysqli_|Warning.*mysql_/i, 'MySQL'],
+  [/PostgreSQL.*ERROR|pg_query\(\)|org\.postgresql/i, 'PostgreSQL'],
+  [/SQLite\/JDBCDriver|SQLITE_ERROR|sqlite3\.OperationalError/i, 'SQLite'],
+  [/Unclosed quotation mark|Microsoft OLE DB Provider|System\.Data\.SqlClient/i, 'MSSQL'],
+  [/ORA-\d{5}/, 'Oracle'],
+];
+
+register({ id: 'sqli', name: 'Error-based SQLi probe', category: 'Active', active: true, async run() {
+  const params = parseQuery(location.href).filter(([k]) => !/^(utm_|fbclid)/i.test(k));
+  if (!params.length) return [finding('info', 'No query parameters on this URL')];
+  const out = [];
+  for (const [name, value] of params) {
+    const baseline = await (await get(location.href)).text();
+    for (const payload of [`${value}'`, `${value}''`]) {
+      const body = await (await get(setQueryParam(location.href, name, payload))).text();
+      const match = DB_ERRORS.find(([re]) => re.test(body) && !re.test(baseline));
+      if (match) { out.push(finding('high', `${name}: likely SQL injection (${match[1]})`, `payload: ${payload}`)); break; }
+    }
+  }
+  return out.length ? out : [finding('info', 'No error-based SQLi signatures found', 'Blind/time-based injection needs a dedicated tool (e.g. sqlmap).')];
+} });
+
+register({ id: 'traversal', name: 'Path traversal probe', category: 'Active', active: true, async run() {
+  const params = parseQuery(location.href).filter(([k]) => /file|path|page|doc|template|include|dir/i.test(k));
+  if (!params.length) return [finding('info', 'No file/path-like parameters on this URL')];
+  const out = [];
+  for (const [name] of params) {
+    for (const payload of ['../../../../../../etc/passwd', '..%2f..%2f..%2f..%2fetc%2fpasswd']) {
+      const body = await (await get(setQueryParam(location.href, name, payload))).text();
+      if (/root:.*:0:0:/.test(body)) { out.push(finding('high', `${name}: path traversal`, `payload: ${payload}`)); break; }
+    }
+  }
+  return out.length ? out : [finding('info', 'No traversal signature found on these parameters')];
 } });
 register({ id: 'storage', name: 'Cookies & storage', category: 'Session', run() {
   const items = document.cookie.split('; ').filter(Boolean).map((c) => ['cookie', c.split('=')[0], c.slice(c.indexOf('=') + 1)]);

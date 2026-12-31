@@ -13,10 +13,10 @@ register({ id: 'forms', name: 'Forms & inputs', category: 'Page', run() {
 
 register({ id: 'thirdparty', name: 'Third parties & SRI', category: 'Page', run() {
   return [...document.querySelectorAll('script[src], link[rel=stylesheet][href], iframe[src]')]
-    .map((n) => [n, new URL(n.src || n.href, location.href)])
-    .filter(([, u]) => u.origin !== location.origin)
-    .map(([n, u]) => finding(n.tagName !== 'IFRAME' && !n.integrity ? 'low' : 'info',
-      `${n.tagName.toLowerCase()}${n.integrity ? ' (SRI)' : ''}`, u.origin + u.pathname));
+    .map((n) => [n, n.src || n.href])
+    .filter(([, href]) => originOf(href) !== location.origin)
+    .map(([n, href]) => finding(n.tagName !== 'IFRAME' && !n.integrity ? 'low' : 'info',
+      `${n.tagName.toLowerCase()}${n.integrity ? ' (SRI)' : ''}`, absUrl(href).split('?')[0]));
 } });
 
 register({ id: 'endpoints', name: 'Observed requests', category: 'Recon', run() {
@@ -26,7 +26,7 @@ register({ id: 'endpoints', name: 'Observed requests', category: 'Recon', run() 
 
 register({ id: 'params', name: 'Interesting parameters', category: 'Recon', run() {
   const urls = [location.href, ...[...document.links].map((a) => a.href)];
-  const names = new Set(urls.flatMap((u) => [...new URL(u).searchParams.keys()]));
+  const names = new Set(urls.flatMap((u) => parseQuery(u).map(([k]) => k)));
   return [...names].map((n) => finding(/url|redirect|next|return|file|path|id$/i.test(n) ? 'low' : 'info',
     `Parameter: ${n}`, /url|redirect|next|return/i.test(n) ? 'Test for open redirect / SSRF' : /file|path/i.test(n) ? 'Test for path traversal' : /id$/i.test(n) ? 'Test for IDOR' : ''));
 } });
